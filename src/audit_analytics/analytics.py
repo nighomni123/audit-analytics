@@ -243,73 +243,87 @@ def analyze(store: Store, actor="system", include_isolation=True, semantic_run_i
         cfg["semantic"] = {"run_id": semantic_run_id, "provenance": json.loads(sr["provenance_json"]), "configuration": json.loads(sr["configuration_json"]), "retrieval": semantic_summary.get("retrieval"), "score_contribution": 20}
         semantic = {r["ledger_id"]: dict(r) for r in store.conn.execute("SELECT * FROM semantic_results WHERE run_id=?", (semantic_run_id,))}
         if len(semantic) != len(entries): raise ValueError("semantic run has incomplete population results")
-    run = store.conn.execute("INSERT INTO model_runs(started_at,configuration,population_count,status) VALUES(?,?,?,?)", (time.time(), json.dumps(cfg), len(entries), "running")).lastrowid
+    started = time.time()
+    run = store.conn.execute("INSERT INTO model_runs(started_at,configuration,population_count,status) VALUES(?,?,?,?)", (started, json.dumps(cfg), len(entries), "running")).lastrowid
     try:
-        taxonomy = {row["account_code"]: (row["account_type"], row["label"]) for row in store.conn.execute("SELECT account_code, account_type, label FROM account_taxonomy")}
-    except Exception:
-        taxonomy = {}
-    reasons, evidence, benford, isolation, by_account, peer_stats = _calculate_signals(
-        entries,
-        policy,
-        date.fromisoformat(store.engagement()["period_end"]),
-        store.get_setting("fiscal_calendar", []),
-        taxonomy,
-        isolation_enabled,
-    )
-    for e in entries:
-        iso = isolation.get(e["id"], 0)
-        deterministic_reasons = sorted(set(reasons[e["id"]]))
-        deterministic_score = min(100, 20 * len(deterministic_reasons) + (15 if evidence[e["id"]].get("robust_z", 0) >= 5 else 0) + (15 if iso >= .85 else 0))
-        semantic_cues = json.loads(semantic[e["id"]]["cues_json"]) if semantic else []
-        if semantic:
-            peer_count, (_, amount_mad) = peer_stats[e['account_code']]
-            if peer_count < 8:
-                amount_mad = 0
-            signal_status = {
-                'amount': 'flagged' if set(deterministic_reasons) & {'round_amount','robust_account_peer_outlier'} else 'not flagged',
-                'robust_amount_peer': 'flagged' if 'robust_account_peer_outlier' in deterministic_reasons else 'not flagged' if amount_mad else 'not applicable',
-                'timing': 'flagged' if set(deterministic_reasons) & {'period_end_posting','weekend_posting','fiscal_period_end'} else 'not flagged',
-                'frequency': 'not applicable' if (not e['account_code'] or not e['preparer']) else 'flagged' if 'rare_account_preparer_pair' in deterministic_reasons else 'not flagged',
-            }
-            reasons[e["id"]].extend(semantic_cues)
-            evidence[e["id"]]["semantic"] = {"run_id": semantic_run_id, "metrics": json.loads(semantic[e["id"]]["metrics_json"]), "cues": semantic_cues, "evidence": json.loads(semantic[e["id"]]["evidence_json"])}
-            evidence[e["id"]]["signal_components"] = {"status": signal_status, "deterministic_reasons": deterministic_reasons, "semantic_reasons": semantic_cues, "deterministic_score": deterministic_score, "semantic_contribution": 20 if semantic_cues else 0, "note": "Correlated semantic cues contribute once. Unflagged signals do not establish correctness."}
-            store.conn.execute("INSERT OR REPLACE INTO analysis_signal_results(run_id, ledger_id, components_json) VALUES(?,?,?)", (run, e["id"], json.dumps(evidence[e["id"]]["signal_components"], sort_keys=True)))
-        if not reasons[e["id"]]: continue
-        score = min(100, deterministic_score + (20 if semantic_cues else 0))
-        severity = "high" if score >= 70 else "medium" if score >= 40 else "low"
-        # ponytail: materiality is a DISCLOSED planning label only — it never
-        # changes the risk score or severity (IMPLEMENTATION_PLAN §8 1.1).
-        mat = cfg["materiality"] or {}
-        abs_amt = abs(e["signed_amount"])
-        if not mat:
-            band = "not_set"
-        elif mat.get("overall") and abs_amt >= mat["overall"]:
-            band = "above_overall"
-        elif mat.get("performance") and abs_amt >= mat["performance"]:
-            band = "above_performance"
+        try:
+            taxonomy = {row["account_code"]: (row["account_type"], row["label"]) for row in store.conn.execute("SELECT account_code, account_type, label FROM account_taxonomy")}
+        except Exception:
+            taxonomy = {}
+        reasons, evidence, benford, isolation, by_account, peer_stats = _calculate_signals(
+            entries,
+            policy,
+            date.fromisoformat(store.engagement()["period_end"]),
+            store.get_setting("fiscal_calendar", []),
+            taxonomy,
+            isolation_enabled,
+        )
+        for e in entries:
+            iso = isolation.get(e["id"], 0)
+            deterministic_reasons = sorted(set(reasons[e["id"]]))
+            deterministic_score = min(100, 20 * len(deterministic_reasons) + (15 if evidence[e["id"]].get("robust_z", 0) >= 5 else 0) + (15 if iso >= .85 else 0))
+            semantic_cues = json.loads(semantic[e["id"]]["cues_json"]) if semantic else []
+            if semantic:
+                peer_count, (_, amount_mad) = peer_stats[e['account_code']]
+                if peer_count < 8:
+                    amount_mad = 0
+                signal_status = {
+                    'amount': 'flagged' if set(deterministic_reasons) & {'round_amount','robust_account_peer_outlier'} else 'not flagged',
+                    'robust_amount_peer': 'flagged' if 'robust_account_peer_outlier' in deterministic_reasons else 'not flagged' if amount_mad else 'not applicable',
+                    'timing': 'flagged' if set(deterministic_reasons) & {'period_end_posting','weekend_posting','fiscal_period_end'} else 'not flagged',
+                    'frequency': 'not applicable' if (not e['account_code'] or not e['preparer']) else 'flagged' if 'rare_account_preparer_pair' in deterministic_reasons else 'not flagged',
+                }
+                reasons[e["id"]].extend(semantic_cues)
+                evidence[e["id"]]["semantic"] = {"run_id": semantic_run_id, "metrics": json.loads(semantic[e["id"]]["metrics_json"]), "cues": semantic_cues, "evidence": json.loads(semantic[e["id"]]["evidence_json"])}
+                evidence[e["id"]]["signal_components"] = {"status": signal_status, "deterministic_reasons": deterministic_reasons, "semantic_reasons": semantic_cues, "deterministic_score": deterministic_score, "semantic_contribution": 20 if semantic_cues else 0, "note": "Correlated semantic cues contribute once. Unflagged signals do not establish correctness."}
+                store.conn.execute("INSERT OR REPLACE INTO analysis_signal_results(run_id, ledger_id, components_json) VALUES(?,?,?)", (run, e["id"], json.dumps(evidence[e["id"]]["signal_components"], sort_keys=True)))
+            if not reasons[e["id"]]: continue
+            score = min(100, deterministic_score + (20 if semantic_cues else 0))
+            severity = "high" if score >= 70 else "medium" if score >= 40 else "low"
+            # ponytail: materiality is a DISCLOSED planning label only — it never
+            # changes the risk score or severity (IMPLEMENTATION_PLAN §8 1.1).
+            mat = cfg["materiality"] or {}
+            abs_amt = abs(e["signed_amount"])
+            if not mat:
+                band = "not_set"
+            elif mat.get("overall") and abs_amt >= mat["overall"]:
+                band = "above_overall"
+            elif mat.get("performance") and abs_amt >= mat["performance"]:
+                band = "above_performance"
+            else:
+                band = "below"
+            store.conn.execute("INSERT INTO exceptions(run_id,ledger_id,risk_score,severity,reasons_json,evidence_json,materiality_band) VALUES(?,?,?,?,?,?,?)", (run, e["id"], score, severity, json.dumps(sorted(set(reasons[e["id"]]))), json.dumps(evidence[e["id"]], sort_keys=True), band))
+        limitation = "Benford: " + (benford.get("note") or benford.get("reason", "not applicable"))
+        if semantic_run_id is not None:
+            provenance = cfg["semantic"]["provenance"]
+            model_name = provenance.get("model") or "semantic-risk-v1"
+            validation_status = provenance.get("validation_status", "unregistered")
+            limitation += "; Experimental semantic cues support investigation, not audit conclusions. Correlated semantic cues contribute at most 20 points."
+        elif isolation_enabled:
+            model_name = ISOLATION_VERSION
+            validation_status = "experimental"
         else:
-            band = "below"
-        store.conn.execute("INSERT INTO exceptions(run_id,ledger_id,risk_score,severity,reasons_json,evidence_json,materiality_band) VALUES(?,?,?,?,?,?,?)", (run, e["id"], score, severity, json.dumps(sorted(set(reasons[e["id"]]))), json.dumps(evidence[e["id"]], sort_keys=True), band))
-    limitation = "Benford: " + (benford.get("note") or benford.get("reason", "not applicable"))
-    if semantic_run_id is not None:
-        provenance = cfg["semantic"]["provenance"]
-        model_name = provenance.get("model") or "semantic-risk-v1"
-        validation_status = provenance.get("validation_status", "unregistered")
-        limitation += "; Experimental semantic cues support investigation, not audit conclusions. Correlated semantic cues contribute at most 20 points."
-    elif isolation_enabled:
-        model_name = ISOLATION_VERSION
-        validation_status = "experimental"
-    else:
-        model_name = "deterministic-rules-v1"
-        validation_status = "rules-only"
-    if isolation_enabled:
-        limitation += f"; {ISOLATION_VERSION} is an experimental random-cut ranking aid, not a standard Isolation Forest or validated audit model."
-    store.conn.execute(
-        """UPDATE model_runs SET completed_at=?,status='complete',limitation_note=?,model_name=?,validation_status=?
-           WHERE id=?""",
-        (time.time(), limitation, model_name, validation_status, run),
-    )
-    store.log(actor, "analyze", "model_run", run, {"population": len(entries), "benford": benford, "isolation_enabled": bool(isolation), "model_name": model_name, "validation_status": validation_status})
-    store.conn.commit()
-    return run
+            model_name = "deterministic-rules-v1"
+            validation_status = "rules-only"
+        if isolation_enabled:
+            limitation += f"; {ISOLATION_VERSION} is an experimental random-cut ranking aid, not a standard Isolation Forest or validated audit model."
+        store.conn.execute(
+            """UPDATE model_runs SET completed_at=?,status='complete',limitation_note=?,model_name=?,validation_status=?
+               WHERE id=?""",
+            (time.time(), limitation, model_name, validation_status, run),
+        )
+        store.log(actor, "analyze", "model_run", run, {"population": len(entries), "benford": benford, "isolation_enabled": bool(isolation), "model_name": model_name, "validation_status": validation_status})
+        store.conn.commit()
+        return run
+    except Exception as exc:
+        # Root-cause guard: a crash must never leave a run stuck "running". Discard the
+        # partial results (rollback) and record the failure as its own terminal row.
+        store.conn.rollback()
+        failed = store.conn.execute(
+            """INSERT INTO model_runs(started_at,completed_at,configuration,population_count,status,limitation_note,model_name,validation_status)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (started, time.time(), json.dumps(cfg), len(entries), "failed", f"analysis failed: {exc}"[:2000], "deterministic-rules-v1", "failed"),
+        ).lastrowid
+        store.log(actor, "analyze_failed", "model_run", failed, {"error": str(exc)[:2000], "population": len(entries)})
+        store.conn.commit()
+        raise

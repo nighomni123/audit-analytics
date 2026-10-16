@@ -27,6 +27,10 @@ export default function CommandPalette({ status, onClose }: CommandPaletteProps)
     { label: "Create testing sample", detail: "Review planning", icon: "◇", screen: "sample" as Screen },
     { label: "Open workpapers", detail: "Finalize", icon: "□", screen: "workpapers" as Screen },
     { label: "Lock review set", detail: "Governance", icon: "▣", screen: "workpapers" as Screen },
+    { label: "Browse ledger entries", detail: "Reference", icon: "▤", screen: "ledger" as Screen },
+    { label: "Open chart of accounts", detail: "Reference", icon: "▦", screen: "coa" as Screen },
+    { label: "Read the cue dictionary", detail: "Reference", icon: "◈", screen: "cues" as Screen },
+    { label: "Manage team & roles", detail: "Reference", icon: "◉", screen: "team" as Screen },
   ], [status.exceptions]);
   const filtered = actions.filter((action) => `${action.label} ${action.detail}`.toLowerCase().includes(query.toLowerCase()));
 

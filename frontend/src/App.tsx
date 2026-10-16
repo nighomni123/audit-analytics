@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import CommandPalette from "./components/CommandPalette";
+import { ToastRegion } from "./components/overlay";
 import Shell from "./components/Shell";
 import { ErrorState, Loading } from "./components/ui";
 import { get } from "./lib/api";
@@ -8,14 +9,18 @@ import { readRoute, type RouteState } from "./lib/navigation";
 import type { StatusSummary, User } from "./lib/types";
 import Activity from "./pages/Activity";
 import Analysis from "./pages/Analysis";
+import ChartOfAccounts from "./pages/ChartOfAccounts";
+import CueDictionary from "./pages/CueDictionary";
 import Engagement from "./pages/Engagement";
 import Home from "./pages/Home";
 import Investigation from "./pages/Investigation";
+import LedgerExplorer from "./pages/LedgerExplorer";
 import Methodology from "./pages/Methodology";
 import Overview from "./pages/Overview";
 import Population from "./pages/Population";
 import RiskReview from "./pages/RiskReview";
 import Sample from "./pages/Sample";
+import TeamRoles from "./pages/TeamRoles";
 import Workpapers from "./pages/Workpapers";
 
 export default function App() {
@@ -49,7 +54,7 @@ export default function App() {
   const screen = route.screen === "audit-trail" ? "activity" : route.screen;
   if (!hasEngagement) {
     const launchContent = screen === "engagement" ? <Engagement refresh={refresh} /> : <Home status={status} refresh={refresh} />;
-    return <>{launchContent}{commandOpen && <CommandPalette status={status} onClose={() => setCommandOpen(false)} />}</>;
+    return <>{launchContent}<ToastRegion />{commandOpen && <CommandPalette status={status} onClose={() => setCommandOpen(false)} />}</>;
   }
 
   let content: ReactNode;
@@ -59,10 +64,14 @@ export default function App() {
   else if (screen === "analysis") content = <Analysis status={status} users={users} refresh={refresh} revision={revision} />;
   else if (screen === "risk" || screen === "dashboard") content = <RiskReview status={status} users={users} routeParams={route.params} revision={revision} />;
   else if (screen === "investigation") content = <Investigation exceptionId={Number(route.params.get("exception")) || null} status={status} users={users} refresh={refresh} revision={revision} routeParams={route.params} />;
+  else if (screen === "ledger") content = <LedgerExplorer params={route.params} />;
+  else if (screen === "coa") content = <ChartOfAccounts />;
+  else if (screen === "cues") content = <CueDictionary />;
+  else if (screen === "team") content = <TeamRoles users={users} refresh={refresh} />;
   else if (screen === "sample") content = <Sample status={status} users={users} refresh={refresh} revision={revision} />;
   else if (screen === "workpapers") content = <Workpapers status={status} users={users} refresh={refresh} />;
   else if (screen === "activity") content = <Activity status={status} refresh={refresh} />;
   else content = <Overview status={status} refresh={refresh} />;
 
-  return <><Shell route={route.screen} status={status} onCommand={() => setCommandOpen(true)}>{content}</Shell>{commandOpen && <CommandPalette status={status} onClose={() => setCommandOpen(false)} />}</>;
+  return <><Shell route={route.screen} status={status} users={users} onCommand={() => setCommandOpen(true)}>{content}</Shell>{commandOpen && <CommandPalette status={status} onClose={() => setCommandOpen(false)} />}<ToastRegion /></>;
 }

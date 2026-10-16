@@ -27,6 +27,7 @@ from audit_analytics.importer import import_gl, preview_gl
 from audit_analytics.workflow import acknowledge_population, configure_engagement
 from audit_analytics.api.app import create_app
 from audit_analytics.investigation_context import (
+    InvestigationContextError,
     _map_procedure,
     investigation_context,
     PROCEDURE_CATALOGUE,
@@ -372,7 +373,7 @@ class InvestigationIntegrationTests(unittest.TestCase):
         else:
             semantic_run_id, _ = _inject_semantic_fixture(
                 b.store,
-                {b.fixture_entry_ids()[14]: self.b.ledger_id_for("JE015"),
+                {b.fixture_entry_ids()[14]: b.ledger_id_for("JE015"),
                  b.fixture_entry_ids()[23]: b.ledger_id_for("JE024")},
             )
 
@@ -390,7 +391,7 @@ class InvestigationIntegrationTests(unittest.TestCase):
         ).fetchall()
         self.assertGreater(len(ex), 0)
 
-        semantic_ledger_id = self.b.ledger_id_for("JE015")
+        semantic_ledger_id = b.ledger_id_for("JE015")
         ctx = investigation_context(
             b.store, linked_run_id, semantic_ledger_id, semantic_run_id,
         )
@@ -434,8 +435,9 @@ class InvestigationIntegrationTests(unittest.TestCase):
         from audit_analytics.semantic_risk import get_semantic_profile
         stale_profile = get_semantic_profile(b.store, stale_run_id)
         self.assertTrue(stale_profile["stale"])
-        with self.assertRaises(LookupError):
+        with self.assertRaises(InvestigationContextError) as raised:
             investigation_context(b.store, linked_run_id, semantic_ledger_id, stale_run_id)
+        self.assertIn("stale", str(raised.exception))
 
     # --------------------------------------------------------------------
     # Case C -- related ledger entries
@@ -679,6 +681,18 @@ class InvestigationIntegrationTests(unittest.TestCase):
         self.assertEqual(self.b.import_and_acknowledge(), 1)
         self.b.configure()
         run_id = self.b.run_analysis()
+        ledger_id = self.b.ledger_id_for("JE015")  # resolve before the connection closes
+        # The API runs against a snapshot of this DB taken below, so create the stale
+        # semantic profile the 409 contract needs before the snapshot is taken.
+        stale_id, _ = _inject_semantic_fixture(self.b.store, {})
+        stale_linked = self.b.run_analysis(semantic_run_id=stale_id)
+        self.b.store.conn.execute(
+            "UPDATE semantic_runs SET provenance_json=? WHERE id=?",
+            (json.dumps({**json.loads(self.b.store.conn.execute(
+                "SELECT provenance_json FROM semantic_runs WHERE id=?", (stale_id,),
+            ).fetchone()[0]), "population_hash": "stale-dummy"}), stale_id),
+        )
+        self.b.store.conn.commit()
         # Ensure any open transaction is committed, then close this
         # connection so the API's new Store can open the DB without lock.
         try:
@@ -697,7 +711,6 @@ class InvestigationIntegrationTests(unittest.TestCase):
         src_con.close(); dst_con.close()
         client = TestClient(create_app(backup_path))
 
-        ledger_id = self.b.ledger_id_for("JE015")
         res = client.get(f"/api/investigation-context?run_id={run_id}&ledger_id={ledger_id}")
         self.assertEqual(res.status_code, 200)
         data = res.json()
@@ -724,14 +737,22 @@ class InvestigationIntegrationTests(unittest.TestCase):
         self.assertEqual(client.get(f"/api/investigation-context?run_id={run_id}&ledger_id=12345").status_code, 404)
         self.assertEqual(client.get(f"/api/investigation-context?run_id={run_id}&ledger_id=12345").status_code, 404)
 
-        stale_id, _ = _inject_semantic_fixture(self.b.store, {})
-        self.b.store.conn.execute(
-            "UPDATE semantic_runs SET provenance_json=? WHERE id=?",
-            (json.dumps({**json.loads(self.b.store.conn.execute(
-                "SELECT provenance_json FROM semantic_runs WHERE id=?", (stale_id,),
-            ).fetchone()[0]), "population_hash": "stale-dummy"}), stale_id),
-        )
-        self.assertEqual(client.get(f"/api/investigation-context?run_id={run_id}&ledger_id={ledger_id}&semantic_run_id={stale_id}").status_code, 409)
+        self.assertEqual(client.get(f"/api/investigation-context?run_id={stale_linked}&ledger_id={ledger_id}&semantic_run_id={stale_id}").status_code, 409)
+
+    # --------------------------------------------------------------------
+    # Case H -- entry whose account is absent from the COA
+    # --------------------------------------------------------------------
+    def test_caseH_unmapped_account_returns_not_mapped(self) -> None:
+        """ledger_entries import does not require a COA; context must not 500."""
+        self.assertEqual(self.b.import_and_acknowledge(), 1)
+        self.b.configure()
+        run_id = self.b.run_analysis()
+        ledger_id = self.b.ledger_id_for("JE019")  # account 6400
+        self.b.store.conn.execute("DELETE FROM coa WHERE account_code = '6400'")
+        self.b.store.conn.commit()
+        ctx = investigation_context(self.b.store, run_id, ledger_id)
+        self.assertEqual(ctx["transaction_line"]["account_code"], "6400")
+        self.assertEqual(ctx["transaction_line"]["account_name"], "not_mapped")
 
 
 class CueCatalogueTests(unittest.TestCase):

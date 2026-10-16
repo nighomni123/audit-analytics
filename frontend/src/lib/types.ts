@@ -553,3 +553,81 @@ export interface InvestigationContext {
   limitations: string[];
   provenance_note: string;
 }
+
+/** One posted ledger entry from GET /api/ledger-entries. */
+export interface LedgerEntry {
+  id: number;
+  import_id: number;
+  entry_id: string;
+  posting_date: string;
+  document_date: string | null;
+  account_code: string;
+  account_name: string | null;
+  debit: number;
+  credit: number;
+  signed_amount: number;
+  description: string | null;
+  preparer: string | null;
+  reference: string | null;
+  entity: string | null;
+  vendor: string | null;
+  is_manual: number | null;
+  source_row: number;
+  source_hash: string;
+}
+
+export interface LedgerEntryPage {
+  rows: LedgerEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** One account observed in the posted population, from GET /api/coa. */
+export interface CoaRow {
+  account_code: string;
+  account_name: string | null;
+  account_type: string | null;
+  taxonomy_label: string | null;
+  risk_weight: number | null;
+  entry_count: number;
+  debit_total: number;
+  credit_total: number;
+  net_amount: number;
+  first_posting: string | null;
+  last_posting: string | null;
+}
+
+/** One cue definition from GET /api/cues. */
+export interface CueCatalogEntry {
+  name: string;
+  label: string;
+  category: "deterministic" | "semantic";
+  validation: string;
+  setting?: string | null;
+  thresholds?: string[];
+  question: string;
+  occurrences: number;
+}
+
+export interface CueCatalog {
+  vocabulary: string;
+  policy: Record<string, unknown>;
+  latest_analysis_run: { id: number; completed_at: number | null } | null;
+  latest_semantic_run: { id: number; completed_at: number | null } | null;
+  cues: CueCatalogEntry[];
+}
+
+/** One in-memory background job from GET /api/jobs (import or analysis run). */
+export interface JobRecord {
+  job_id: string;
+  kind: "import" | "analysis";
+  status: "queued" | "running" | "complete" | "failed";
+  created_at: number;
+  accepted_rows?: number;
+  rejected_rows?: number;
+  total_rows?: number;
+  import_id?: number;
+  run_id?: number | null;
+  error?: string;
+}

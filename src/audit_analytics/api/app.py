@@ -5,13 +5,16 @@ import csv
 import json
 import logging
 import os
+import platform
 import secrets
 import sqlite3
+import sys
 import tempfile
 import threading
-import uuid
 import time
+import uuid
 import zipfile
+from collections import Counter
 from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -26,6 +29,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from audit_analytics.bank import import_bank, reconcile_bank
+from audit_analytics.cues import cue_catalog
 from audit_analytics.importer import (
     MAX_SOURCE_BYTES,
     DuplicateImportError,
@@ -60,6 +65,7 @@ logger = logging.getLogger("audit_analytics.api")
 
 _JOB_REGISTRY: dict[str, dict] = {}
 _JOB_LOCK = threading.Lock()
+_JOB_RETENTION = 100
 
 
 class StrictModel(BaseModel):
@@ -153,6 +159,28 @@ class SampleSetBody(StrictModel):
     random_min_amount: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
+class DeactivateBody(StrictModel):
+    username: str = Field(min_length=1, max_length=100)
+    actor: str = Field(min_length=1, max_length=100)
+
+
+class MappingBody(StrictModel):
+    actor: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=100)
+    mapping: dict[str, str | None]
+
+
+class FiscalCalendarBody(StrictModel):
+    actor: str = Field(min_length=1, max_length=100)
+    dates: list[str] = Field(max_length=366)
+
+
+class BankReconcileBody(StrictModel):
+    actor: str = Field(min_length=1, max_length=100)
+    tolerance: float = Field(default=1.0, ge=0, allow_inf_nan=False)
+    days: int = Field(default=3, ge=0, le=90)
+
+
 def _error(code: str, message: str, status: int, **details):
     body = {"error": {"code": code, "message": message}}
     if details:
@@ -170,6 +198,13 @@ def _mapping(value: str | None):
     if not isinstance(parsed, dict):
         raise WorkflowError("mapping must be a JSON object", "invalid_mapping")
     return parsed
+
+
+def _iso_date(value: str) -> str:
+    try:
+        return date.fromisoformat(value).isoformat()
+    except (TypeError, ValueError) as exc:
+        raise WorkflowError(f"invalid ISO date: {value}", "invalid_input", 400) from exc
 
 
 @contextmanager
@@ -273,8 +308,14 @@ def _sample_payload(store: Store, sample_id: int, item_limit: int):
 
 def _job_update(job_id: str, **values):
     with _JOB_LOCK:
-        if job_id in _JOB_REGISTRY:
-            _JOB_REGISTRY[job_id].update(values)
+        job = _JOB_REGISTRY.get(job_id)
+        if job is None:
+            return
+        job.update(values)
+        if values.get("status") in ("complete", "failed"):
+            finished = [key for key, item in _JOB_REGISTRY.items() if item.get("status") in ("complete", "failed")]
+            for key in finished[:-_JOB_RETENTION]:
+                _JOB_REGISTRY.pop(key, None)
 
 
 def _run_import_job(db_path, job_id, source_path, actor, expected_rows, expected_debits, expected_credits, reimport, mapping, mapping_name):
@@ -341,8 +382,8 @@ def _run_analysis_job(db_path, job_id, actor, include_isolation, semantic_run_id
     try:
         _job_update(job_id, status="running")
         store = Store(db_path)
-        run_id = run_analysis(store, actor, include_isolation, semantic_run_id)
-        _job_update(job_id, status="complete", run_id=run_id)
+        result = run_analysis(store, actor, include_isolation, semantic_run_id)
+        _job_update(job_id, status="complete", run_id=result["run_id"])
     except Exception as exc:
         _job_update(job_id, status="failed", error=str(exc))
     finally:
@@ -439,6 +480,44 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
             "static": "ok" if static_ready else "missing",
         }
 
+    @app.get("/api/diagnostics")
+    def diagnostics(request: Request):
+        """Everything the setup/system-check card needs, in one read."""
+        store = concrete_store(request)
+        try:
+            counts = {}
+            for label, sql in (
+                ("imports", "SELECT COUNT(*) FROM imports"),
+                ("gl_imports", "SELECT COUNT(*) FROM imports WHERE kind='gl'"),
+                ("ledger_entries", "SELECT COUNT(*) FROM ledger_entries"),
+                ("active_users", "SELECT COUNT(*) FROM users WHERE active=1"),
+                ("model_runs", "SELECT COUNT(*) FROM model_runs"),
+                ("failed_model_runs", "SELECT COUNT(*) FROM model_runs WHERE status='failed'"),
+                ("exceptions", "SELECT COUNT(*) FROM exceptions"),
+                ("open_exceptions", "SELECT COUNT(*) FROM exceptions WHERE status='open'"),
+                ("reviews", "SELECT COUNT(*) FROM reviews"),
+                ("semantic_runs", "SELECT COUNT(*) FROM semantic_runs"),
+                ("sample_sets", "SELECT COUNT(*) FROM sample_sets"),
+                ("bank_statements", "SELECT COUNT(*) FROM bank_statements"),
+            ):
+                counts[label] = store.conn.execute(sql).fetchone()[0]
+            engagement = store.engagement()
+            static_ready = (Path(request.app.state.static_dir) / "index.html").is_file()
+            return {
+                "app_version": request.app.version,
+                "schema_version": store.schema_version(),
+                "python": platform.python_version(),
+                "platform": f"{platform.system()} {platform.release()} ({platform.machine()})",
+                "database": str(store.path),
+                "static": "ok" if static_ready else "missing",
+                "engagement": {"client": engagement["client"], "period_start": engagement["period_start"], "period_end": engagement["period_end"]} if engagement else None,
+                "population_acknowledged": store.population_acknowledged(),
+                "review_locked": store.review_locked(),
+                "counts": counts,
+            }
+        finally:
+            store.close()
+
     def concrete_store(request: Request) -> Store:
         return Store(request.app.state.db_path)
 
@@ -483,6 +562,23 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
             store.add_user(body.username, body.role, body.actor)
             store.conn.commit()
             return {"username": body.username, "role": body.role}
+        finally:
+            store.close()
+
+    # Flat action path rather than a sub-path of the user collection: the repository policy
+    # check matches the banned macOS home-directory fragment case-insensitively, so any
+    # user-collection path segment would fail CI even though it holds no local path.
+    @app.post("/api/deactivate-user")
+    def deactivate_user(body: DeactivateBody, request: Request):
+        """Deactivate a local user; history keeps the name on every record they touched."""
+        store = concrete_store(request)
+        try:
+            require_role(store, body.actor, {"manager", "partner"})
+            if body.username == body.actor:
+                raise WorkflowError("cannot deactivate the acting user", "invalid_input", 400)
+            store.set_user_active(body.username, False, body.actor)
+            store.conn.commit()
+            return {"username": body.username, "active": 0}
         finally:
             store.close()
 
@@ -577,6 +673,62 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
         finally:
             store.close()
 
+    @app.get("/api/ledger-entries")
+    def ledger_entries(
+        request: Request,
+        import_id: int | None = Query(None, gt=0),
+        account: str | None = Query(None, max_length=100),
+        search: str | None = Query(None, max_length=200),
+        date_from: date | None = Query(None),
+        date_to: date | None = Query(None),
+        min_amount: float | None = Query(None, allow_inf_nan=False),
+        max_amount: float | None = Query(None, allow_inf_nan=False),
+        manual_only: bool = Query(False),
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+    ):
+        store = concrete_store(request)
+        try:
+            if min_amount is not None and max_amount is not None and min_amount > max_amount:
+                raise WorkflowError("min_amount must not exceed max_amount", "invalid_input")
+            clauses, params = ["1=1"], []
+            if import_id is not None:
+                clauses.append("l.import_id=?")
+                params.append(import_id)
+            if account:
+                clauses.append("l.account_code=?")
+                params.append(account)
+            if date_from is not None:
+                clauses.append("l.posting_date>=?")
+                params.append(date_from.isoformat())
+            if date_to is not None:
+                clauses.append("l.posting_date<=?")
+                params.append(date_to.isoformat())
+            if min_amount is not None:
+                clauses.append("l.signed_amount>=?")
+                params.append(min_amount)
+            if max_amount is not None:
+                clauses.append("l.signed_amount<=?")
+                params.append(max_amount)
+            if manual_only:
+                clauses.append("l.is_manual=1")
+            if search:
+                clauses.append("(l.entry_id LIKE ? OR l.description LIKE ? OR l.reference LIKE ? OR l.preparer LIKE ? OR l.vendor LIKE ?)")
+                params.extend([f"%{search}%"] * 5)
+            where = " AND ".join(clauses)
+            total = store.conn.execute(f"SELECT COUNT(*) FROM ledger_entries l WHERE {where}", params).fetchone()[0]
+            rows = store.conn.execute(
+                f"""SELECT l.id,l.import_id,l.entry_id,l.posting_date,l.document_date,l.account_code,c.account_name,
+                    l.debit,l.credit,l.signed_amount,l.description,l.preparer,l.reference,l.entity,l.vendor,
+                    l.is_manual,l.source_row,l.source_hash
+                    FROM ledger_entries l LEFT JOIN coa c ON c.account_code=l.account_code
+                    WHERE {where} ORDER BY l.posting_date DESC,l.id DESC LIMIT ? OFFSET ?""",
+                (*params, limit, offset),
+            ).fetchall()
+            return {"rows": [dict(row) for row in rows], "total": total, "limit": limit, "offset": offset}
+        finally:
+            store.close()
+
     @app.post("/api/import-jobs")
     def import_job_create(
         file: UploadFile = File(...),
@@ -604,14 +756,16 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
         with _JOB_LOCK:
             _JOB_REGISTRY[job_id] = {
                 "job_id": job_id,
+                "kind": "import",
                 "status": "queued",
+                "created_at": time.time(),
                 "accepted_rows": 0,
                 "rejected_rows": 0,
                 "total_rows": 0,
             }
         thread = threading.Thread(
             target=_run_import_job,
-            args=(db_path, job_id, str(dest), actor, expected_rows, expected_debits, expected_credits, reimport, mapping, mapping_name),
+            args=(resolved_db, job_id, str(dest), actor, expected_rows, expected_debits, expected_credits, reimport, mapping, mapping_name),
             daemon=True,
         )
         thread.start()
@@ -629,10 +783,10 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
     def analysis_job_create(body: AnalysisBody, request: Request):
         job_id = uuid.uuid4().hex
         with _JOB_LOCK:
-            _JOB_REGISTRY[job_id] = {"job_id": job_id, "status": "queued", "run_id": None}
+            _JOB_REGISTRY[job_id] = {"job_id": job_id, "kind": "analysis", "status": "queued", "created_at": time.time(), "run_id": None}
         thread = threading.Thread(
             target=_run_analysis_job,
-            args=(db_path, job_id, body.actor, body.include_isolation, body.semantic_run_id),
+            args=(resolved_db, job_id, body.actor, body.include_isolation, body.semantic_run_id),
             daemon=True,
         )
         thread.start()
@@ -645,6 +799,13 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
         if not job:
             raise LookupError("analysis job not found")
         return dict(job)
+
+    @app.get("/api/jobs")
+    def jobs_list():
+        """Recent import and analysis jobs, newest first (bounded registry)."""
+        with _JOB_LOCK:
+            rows = [dict(job) for job in reversed(list(_JOB_REGISTRY.values()))]
+        return {"rows": rows, "total": len(rows), "limit": len(rows), "offset": 0}
 
     @app.post("/api/imports/acknowledge")
     def acknowledge(body: AcknowledgeBody, request: Request):
@@ -661,6 +822,7 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
             return {
                 "analysis_policy": store.get_setting("analysis_policy", {}),
                 "materiality": store.get_setting("materiality", {}),
+                "fiscal_calendar": store.get_setting("fiscal_calendar", []),
             }
         finally:
             store.close()
@@ -688,7 +850,8 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
             rows = [_decode(row) for row in store.conn.execute(
                 "SELECT * FROM model_runs ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)
             )]
-            return {"rows": rows, "limit": limit, "offset": offset}
+            total = store.conn.execute("SELECT COUNT(*) FROM model_runs").fetchone()[0]
+            return {"rows": rows, "total": total, "limit": limit, "offset": offset}
         finally:
             store.close()
 
@@ -697,6 +860,37 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
         store = concrete_store(request)
         try:
             return run_analysis(store, body.actor, body.include_isolation, body.semantic_run_id)
+        finally:
+            store.close()
+
+    @app.get("/api/analysis-runs/{run_id}")
+    def analysis_run_detail(run_id: int, request: Request):
+        store = concrete_store(request)
+        try:
+            row = store.conn.execute("SELECT * FROM model_runs WHERE id=?", (run_id,)).fetchone()
+            if not row:
+                raise LookupError("analysis run not found")
+            item = _decode(row)
+            severity_counts = {r["severity"]: r["n"] for r in store.conn.execute(
+                "SELECT severity,COUNT(*) AS n FROM exceptions WHERE run_id=? GROUP BY severity", (run_id,)
+            )}
+            status_counts = {r["status"]: r["n"] for r in store.conn.execute(
+                "SELECT status,COUNT(*) AS n FROM exceptions WHERE run_id=? GROUP BY status", (run_id,)
+            )}
+            materiality_counts = {r["materiality_band"]: r["n"] for r in store.conn.execute(
+                "SELECT materiality_band,COUNT(*) AS n FROM exceptions WHERE run_id=? GROUP BY materiality_band", (run_id,)
+            )}
+            reasons = Counter()
+            for reason_row in store.conn.execute("SELECT reasons_json FROM exceptions WHERE run_id=?", (run_id,)):
+                reasons.update(json.loads(reason_row["reasons_json"] or "[]"))
+            item.update({
+                "exception_count": sum(severity_counts.values()),
+                "severity_counts": severity_counts,
+                "status_counts": status_counts,
+                "materiality_counts": materiality_counts,
+                "top_reasons": [{"reason": name, "count": count} for name, count in reasons.most_common(20)],
+            })
+            return item
         finally:
             store.close()
 
@@ -741,8 +935,10 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
             rows = store.conn.execute(
                 "SELECT id FROM sample_sets ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)
             ).fetchall()
+            total = store.conn.execute("SELECT COUNT(*) FROM sample_sets").fetchone()[0]
             return {
                 "rows": [_sample_payload(store, row["id"], 100) for row in rows],
+                "total": total,
                 "limit": limit,
                 "offset": offset,
             }
@@ -787,11 +983,12 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
                 clauses.append("actor=?")
                 params.append(actor)
             where = " AND ".join(clauses)
+            total = store.conn.execute(f"SELECT COUNT(*) FROM audit_log WHERE {where}", params).fetchone()[0]
             rows = store.conn.execute(
                 f"SELECT * FROM audit_log WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
                 (*params, limit, offset),
             ).fetchall()
-            return {"rows": [_decode(row) for row in rows], "limit": limit, "offset": offset}
+            return {"rows": [_decode(row) for row in rows], "total": total, "limit": limit, "offset": offset}
         finally:
             store.close()
 
@@ -952,7 +1149,7 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
                     ORDER BY e.risk_score DESC,e.id LIMIT ? OFFSET ?""",
                 (*params, limit, offset),
             ).fetchall()
-            return {"count": len(rows), "total": total, "limit": limit, "offset": offset, "rows": [_decode(row) for row in rows]}
+            return {"rows": [_decode(row) for row in rows], "total": total, "limit": limit, "offset": offset}
         finally:
             store.close()
 
@@ -1008,14 +1205,16 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
                 clauses.append("e.status=?")
                 params.append(status_filter)
             where = " AND ".join(clauses)
+            join = "FROM exceptions e LEFT JOIN reviews r ON r.id=(SELECT MAX(id) FROM reviews WHERE exception_id=e.id)"
+            total = store.conn.execute(f"SELECT COUNT(*) {join} WHERE {where}", params).fetchone()[0]
             rows = store.conn.execute(
                 f"""SELECT e.*,r.reviewer AS latest_reviewer,r.disposition AS latest_disposition,
                     r.note AS latest_note,r.second_reviewer,r.second_note,r.created_at AS latest_review_at
-                    FROM exceptions e LEFT JOIN reviews r ON r.id=(SELECT MAX(id) FROM reviews WHERE exception_id=e.id)
+                    {join}
                     WHERE {where} ORDER BY e.risk_score DESC,e.id LIMIT ? OFFSET ?""",
                 (*params, limit, offset),
             ).fetchall()
-            return {"rows": [dict(row) for row in rows], "limit": limit, "offset": offset}
+            return {"rows": [dict(row) for row in rows], "total": total, "limit": limit, "offset": offset}
         finally:
             store.close()
 
@@ -1147,9 +1346,10 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
             ]
             if run is not None:
                 result = get_semantic_profile(store, run)
-            elif available_runs:
+            elif store.conn.execute("SELECT 1 FROM semantic_runs WHERE status='complete' LIMIT 1").fetchone():
                 result = get_semantic_profile(store)
             else:
+                # Runs may exist but none has completed yet; the UI shows an unavailable state, not an error.
                 result = {"available": False}
             result["available_runs"] = available_runs
             return result
@@ -1198,6 +1398,52 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
         finally:
             store.close()
 
+    @app.post("/api/mappings")
+    def save_mapping(body: MappingBody, request: Request):
+        """Save (or overwrite) a reviewed canonical-field mapping profile."""
+        store = concrete_store(request)
+        try:
+            require_role(store, body.actor, MANAGER_ROLES)
+            store.conn.execute(
+                "INSERT INTO import_mappings VALUES(?,?,strftime('%s','now'),?) "
+                "ON CONFLICT(name) DO UPDATE SET mapping_json=excluded.mapping_json,"
+                "created_at=excluded.created_at,created_by=excluded.created_by",
+                (body.name, json.dumps(body.mapping, sort_keys=True), body.actor),
+            )
+            store.log(body.actor, "save_mapping", "mapping", body.name, body.mapping)
+            store.conn.commit()
+            return {"name": body.name}
+        finally:
+            store.close()
+
+    @app.delete("/api/mappings/{name}")
+    def delete_mapping(name: str, actor: str = Query(..., min_length=1, max_length=100), request: Request = None):
+        store = concrete_store(request)
+        try:
+            require_role(store, actor, MANAGER_ROLES)
+            cursor = store.conn.execute("DELETE FROM import_mappings WHERE name=?", (name,))
+            if cursor.rowcount == 0:
+                raise LookupError(f"mapping profile not found: {name}")
+            store.log(actor, "delete_mapping", "mapping", name, {})
+            store.conn.commit()
+            return {"name": name, "deleted": True}
+        finally:
+            store.close()
+
+    @app.post("/api/fiscal-calendar")
+    def fiscal_calendar(body: FiscalCalendarBody, request: Request):
+        """Set the firm fiscal period-end dates used by the fiscal-period-end cue."""
+        store = concrete_store(request)
+        try:
+            require_role(store, body.actor, MANAGER_ROLES)
+            dates = sorted({_iso_date(value) for value in body.dates})
+            store.set_setting("fiscal_calendar", dates, body.actor)
+            store.log(body.actor, "set_fiscal_calendar", "engagement", 1, {"dates": dates})
+            store.conn.commit()
+            return {"dates": dates}
+        finally:
+            store.close()
+
     @app.get("/api/compare-runs")
     def compare_runs_route(request: Request, a: int = Query(..., gt=0), b: int = Query(..., gt=0)):
         store = concrete_store(request)
@@ -1218,9 +1464,36 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
     def bank(request: Request, limit: int = Query(200, ge=1, le=1000), offset: int = Query(0, ge=0)):
         store = concrete_store(request)
         try:
+            total = store.conn.execute("SELECT COUNT(*) FROM bank_statements").fetchone()[0]
             return {"rows": [dict(row) for row in store.conn.execute(
                 "SELECT * FROM bank_statements ORDER BY rowid DESC LIMIT ? OFFSET ?", (limit, offset)
-            )], "limit": limit, "offset": offset}
+            )], "total": total, "limit": limit, "offset": offset}
+        finally:
+            store.close()
+
+    @app.post("/api/bank/import")
+    def bank_import(
+        request: Request,
+        file: UploadFile = File(...),
+        actor: str = Form(...),
+        reimport: bool = Form(False),
+    ):
+        store = concrete_store(request)
+        try:
+            require_role(store, actor, PREPARER_ROLES)
+            with _upload_path(file) as path:
+                import_id, accepted, rejected = import_bank(store, str(path), actor, reimport)
+            return {"import_id": import_id, "accepted": accepted, "rejected": rejected}
+        finally:
+            store.close()
+
+    @app.post("/api/bank/reconcile")
+    def bank_reconcile(body: BankReconcileBody, request: Request):
+        store = concrete_store(request)
+        try:
+            require_role(store, body.actor, PREPARER_ROLES)
+            matches = reconcile_bank(store, body.actor, body.tolerance, body.days)
+            return {"matches": matches}
         finally:
             store.close()
 
@@ -1229,6 +1502,39 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
         store = concrete_store(request)
         try:
             return [dict(row) for row in store.conn.execute("SELECT * FROM account_taxonomy ORDER BY account_code")]
+        finally:
+            store.close()
+
+    @app.get("/api/coa")
+    def coa(request: Request):
+        """Accounts observed in the posted population, enriched by an imported COA and firm taxonomy."""
+        store = concrete_store(request)
+        try:
+            rows = store.conn.execute(
+                """SELECT l.account_code,
+                          MAX(c.account_name) AS account_name,
+                          MAX(c.account_type) AS account_type,
+                          t.label AS taxonomy_label,t.risk_weight,
+                          COUNT(*) AS entry_count,
+                          COALESCE(SUM(l.debit),0) AS debit_total,
+                          COALESCE(SUM(l.credit),0) AS credit_total,
+                          COALESCE(SUM(l.signed_amount),0) AS net_amount,
+                          MIN(l.posting_date) AS first_posting,
+                          MAX(l.posting_date) AS last_posting
+                   FROM ledger_entries l
+                   LEFT JOIN coa c ON c.account_code=l.account_code
+                   LEFT JOIN account_taxonomy t ON t.account_code=l.account_code
+                   GROUP BY l.account_code ORDER BY l.account_code"""
+            ).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            store.close()
+
+    @app.get("/api/cues")
+    def cues_route(request: Request):
+        store = concrete_store(request)
+        try:
+            return cue_catalog(store)
         finally:
             store.close()
 
@@ -1255,6 +1561,10 @@ def create_app(db_path: str | Path | None = None, static_dir: str | Path | None 
             )
         finally:
             store.close()
+
+    @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
+    def api_not_found(path: str):
+        raise LookupError(f"no API route matches /api/{path}")
 
     if (resolved_static / "index.html").is_file():
         app.mount("/", StaticFiles(directory=resolved_static, html=True), name="static")

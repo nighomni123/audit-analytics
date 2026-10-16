@@ -2,12 +2,16 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { navigate, type Screen } from "../lib/navigation";
 import { initials, nextAction, workflowStages } from "../lib/workflow";
-import type { StatusSummary } from "../lib/types";
-import { Button, Panel, ProgressBar, StatusBadge } from "./ui";
+import type { StatusSummary, User } from "../lib/types";
+import ActorSwitcher from "./ActorSwitcher";
+import JobsTray from "./JobsTray";
+import { Modal } from "./overlay";
+import { Button, Kbd, ProgressBar, StatusBadge } from "./ui";
 
 interface ShellProps {
   route: Screen;
   status: StatusSummary;
+  users: User[];
   children: ReactNode;
   onCommand: () => void;
 }
@@ -33,7 +37,18 @@ const groups: Array<{ label: string; items: Array<{ screen: Screen; label: strin
     label: "FINALIZE",
     items: [{ screen: "workpapers", label: "Workpapers", number: "7" }],
   },
+  {
+    label: "REFERENCE",
+    items: [
+      { screen: "ledger", label: "Ledger explorer" },
+      { screen: "coa", label: "Chart of accounts" },
+      { screen: "cues", label: "Cue dictionary" },
+      { screen: "team", label: "Team & roles" },
+    ],
+  },
 ];
+
+type Popover = "status" | "jobs" | "actor" | null;
 
 function activeScreen(route: Screen): Screen {
   if (route === "dashboard") return "risk";
@@ -42,9 +57,9 @@ function activeScreen(route: Screen): Screen {
   return route;
 }
 
-export default function Shell({ route, status, children, onCommand }: ShellProps) {
+export default function Shell({ route, status, users, children, onCommand }: ShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [checklistOpen, setChecklistOpen] = useState(false);
+  const [popover, setPopover] = useState<Popover>(null);
   const [environmentOpen, setEnvironmentOpen] = useState(false);
   const current = activeScreen(route);
   const stages = workflowStages(status);
@@ -53,9 +68,20 @@ export default function Shell({ route, status, children, onCommand }: ShellProps
   const action = nextAction(status);
   const engagement = status.engagement;
 
+  const togglePopover = (next: Exclude<Popover, null>) => setPopover((open) => (open === next ? null : next));
+
   useEffect(() => {
     setMobileOpen(false);
+    setPopover(null);
   }, [route]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPopover(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   return (
     <div className="app-frame">
@@ -79,14 +105,22 @@ export default function Shell({ route, status, children, onCommand }: ShellProps
       <div className="main-frame">
         <header className="topbar">
           <div className="topbar-left"><Button className="mobile-menu-button" variant="quiet" size="sm" aria-label="Open navigation" onClick={() => setMobileOpen(true)}>☰</Button><div className="breadcrumb"><span>Audit Analytics</span><span className="breadcrumb-slash">/</span><strong>{engagement?.client ?? "New engagement"}</strong></div></div>
-          <div className="topbar-actions"><button className="command-trigger" onClick={onCommand}><span className="command-symbol">⌘</span><span>Quick find</span><kbd>Ctrl K</kbd></button><button className="status-trigger" onClick={() => setChecklistOpen((value) => !value)}><span className={`status-trigger-dot ${status.review_set.locked ? "is-locked" : ""}`} />{status.review_set.locked ? "REVIEW SET LOCKED" : status.entries ? "REVIEW IN PROGRESS" : "SETUP IN PROGRESS"}<span aria-hidden="true">⌄</span></button></div>
-          {checklistOpen && <div className="completion-popover"><div className="popover-heading"><div><div className="eyebrow">ENGAGEMENT STATUS</div><h2>{complete} of {stages.length} stages complete</h2></div><button className="icon-button" aria-label="Close completion checklist" onClick={() => setChecklistOpen(false)}>×</button></div><ProgressBar value={progress} /><div className="completion-list">{stages.map((stage) => <button key={stage.key} className="completion-row" onClick={() => { navigate(stage.screen); setChecklistOpen(false); }}><span className={`completion-icon completion-${stage.state}`}>{stage.state === "complete" ? "✓" : stage.state === "blocked" ? "!" : stage.state === "current" ? "●" : "○"}</span><span><strong>{stage.label}</strong><small>{stage.detail}</small></span><span className="completion-arrow">›</span></button>)}</div><div className="next-action-mini"><span>{action.eyebrow}</span><strong>{action.title}</strong><Button size="sm" variant="primary" onClick={() => { navigate(action.screen); setChecklistOpen(false); }}>{action.cta}</Button></div></div>}
+          <div className="topbar-actions"><button className="command-trigger" onClick={onCommand}><span className="command-symbol">⌘</span><span>Quick find</span><Kbd>Ctrl K</Kbd></button><JobsTray open={popover === "jobs"} onToggle={() => togglePopover("jobs")} /><ActorSwitcher users={users} open={popover === "actor"} onToggle={() => togglePopover("actor")} /><button className="status-trigger" onClick={() => togglePopover("status")}><span className={`status-trigger-dot ${status.review_set.locked ? "is-locked" : ""}`} /><span className="status-trigger-label">{status.review_set.locked ? "REVIEW SET LOCKED" : status.entries ? "REVIEW IN PROGRESS" : "SETUP IN PROGRESS"}</span><span className="status-trigger-caret" aria-hidden="true">⌄</span></button></div>
+          {popover === "status" && <div className="completion-popover"><div className="popover-heading"><div><div className="eyebrow">ENGAGEMENT STATUS</div><h2>{complete} of {stages.length} stages complete</h2></div><button className="icon-button" aria-label="Close completion checklist" onClick={() => setPopover(null)}>×</button></div><ProgressBar value={progress} /><div className="completion-list">{stages.map((stage) => <button key={stage.key} className="completion-row" onClick={() => { navigate(stage.screen); setPopover(null); }}><span className={`completion-icon completion-${stage.state}`}>{stage.state === "complete" ? "✓" : stage.state === "blocked" ? "!" : stage.state === "current" ? "●" : "○"}</span><span><strong>{stage.label}</strong><small>{stage.detail}</small></span><span className="completion-arrow">›</span></button>)}</div><div className="next-action-mini"><span>{action.eyebrow}</span><strong>{action.title}</strong><Button size="sm" variant="primary" onClick={() => { navigate(action.screen); setPopover(null); }}>{action.cta}</Button></div></div>}
         </header>
         <main className="content-area">{children}</main>
         <footer className="app-footer"><span><strong>LOCAL ENGAGEMENT</strong> · DATA STAYS ON THIS COMPUTER</span><span>Risk cues prioritize human review; they are not findings or audit conclusions.</span></footer>
       </div>
 
-      {environmentOpen && <div className="modal-layer" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setEnvironmentOpen(false); }}><Panel className="environment-modal"><div className="modal-heading"><div><div className="eyebrow">ENVIRONMENT</div><h2>About this engagement</h2></div><button className="icon-button" aria-label="Close environment details" onClick={() => setEnvironmentOpen(false)}>×</button></div><div className="environment-list"><div><strong>Local engagement database</strong><p>The selected engagement database and preserved evidence stay in the local workspace opened for this session.</p></div><div><strong>Optional semantic context</strong><p>Semantic features use a local model when available. They augment review context and never replace the deterministic path.</p></div><div><strong>No cloud AI required</strong><p>Core analysis works without a network service or cloud model. This interface does not claim security beyond the controls of the local host.</p></div></div><div className="modal-footer"><StatusBadge tone="success" dot>Local-first workflow</StatusBadge><Button variant="primary" onClick={() => setEnvironmentOpen(false)}>Done</Button></div></Panel></div>}
+      <Modal
+        open={environmentOpen}
+        onClose={() => setEnvironmentOpen(false)}
+        eyebrow="ENVIRONMENT"
+        title="About this engagement"
+        footer={<><StatusBadge tone="success" dot>Local-first workflow</StatusBadge><Button variant="primary" onClick={() => setEnvironmentOpen(false)}>Done</Button></>}
+      >
+        <div className="environment-list"><div><strong>Local engagement database</strong><p>The selected engagement database and preserved evidence stay in the local workspace opened for this session.</p></div><div><strong>Optional semantic context</strong><p>Semantic features use a local model when available. They augment review context and never replace the deterministic path.</p></div><div><strong>No cloud AI required</strong><p>Core analysis works without a network service or cloud model. This interface does not claim security beyond the controls of the local host.</p></div></div>
+      </Modal>
     </div>
   );
 }

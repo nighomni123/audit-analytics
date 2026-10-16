@@ -15,11 +15,11 @@ test("complete persisted workbench workflow at desktop and mobile", async ({ pag
   await page.getByLabel("Audit period").fill("2025-04-01:2026-03-31");
   await page.getByLabel("Local owner").fill("manager");
   await page.getByRole("button", { name: "Create engagement" }).click();
-  await expect(page.getByRole("heading", { name: "Population & Configuration" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Population", exact: true })).toBeVisible();
 
   await page.getByLabel("CSV or bounded XLSX source").setInputFiles(demoLedger);
   await page.getByRole("button", { name: "Preview source" }).click();
-  await expect(page.getByText(/All required concepts detected/)).toBeVisible();
+  await expect(page.getByText(/Required fields detected/)).toBeVisible();
   await page.getByLabel("Expected rows").fill("400");
   await page.getByLabel("Expected debits").fill("3496407.62");
   await page.getByLabel("Expected credits").fill("0");
@@ -30,11 +30,18 @@ test("complete persisted workbench workflow at desktop and mobile", async ({ pag
   await page.getByRole("button", { name: "Acknowledge population" }).click();
   await expect(page.getByText(/analysis is unlocked/)).toBeVisible();
 
+  await page.goto("/#/methodology");
+  await expect(page.getByRole("heading", { name: "Audit setup" })).toBeVisible();
   await page.getByLabel("Overall materiality").fill("500000");
   await page.getByLabel("Performance materiality").fill("350000");
-  await page.getByRole("button", { name: "Save parameters" }).click();
-  await expect(page.getByText("Engagement parameters were saved.")).toBeVisible();
+  await page.getByRole("button", { name: "Save audit setup" }).click();
+  await expect(page.getByText(/Engagement parameters saved/)).toBeVisible();
+  await page.getByLabel("Add a period end").fill("2026-03-31");
+  await page.getByRole("button", { name: "Add date" }).click();
+  await expect(page.getByText(/Fiscal calendar saved/)).toBeVisible();
 
+  await page.goto("/#/analysis");
+  await expect(page.getByRole("heading", { name: "Analysis", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Run analysis" }).click();
   await expect(page.getByRole("heading", { name: "Risk Dashboard" })).toBeVisible();
   await expect(page.locator("tbody tr").first()).toBeVisible();
@@ -49,10 +56,10 @@ test("complete persisted workbench workflow at desktop and mobile", async ({ pag
   await page.getByLabel("Audit rationale / evidence requested").fill("Browser workflow persisted this follow-up note.");
   await page.getByRole("button", { name: "Save disposition" }).click();
   await expect(page.getByText(/Disposition appended/)).toBeVisible();
-  await expect(page.getByText("Browser workflow persisted this follow-up note.")).toBeVisible();
+  await expect(page.locator(".review-timeline .timeline-list").getByText("Browser workflow persisted this follow-up note.")).toBeVisible();
   await page.reload();
   await expect(page.getByText("follow up", { exact: true }).first()).toBeVisible();
-  await expect(page.getByText("Browser workflow persisted this follow-up note.")).toBeVisible();
+  await expect(page.locator(".review-timeline .timeline-list").getByText("Browser workflow persisted this follow-up note.")).toBeVisible();
 
   await page.getByLabel("Reason").fill("Synthetic browser review set complete.");
   await page.getByRole("button", { name: "Lock review set" }).click();

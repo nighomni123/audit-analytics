@@ -1,4 +1,5 @@
 from __future__ import annotations
+import sys
 
 import argparse
 import json
@@ -167,6 +168,8 @@ def main(argv=None):
     report.add_argument("--db", required=True); report.add_argument("--out", required=True); report.add_argument("--actor", default=DEFAULT_ACTOR)
     status = sub.add_parser("status", help="show engagement, reconciliation, analysis, and review state"); status.add_argument("--db", required=True)
     serve_cmd = sub.add_parser("serve"); serve_cmd.add_argument("--db", required=True); serve_cmd.add_argument("--port", type=int, default=8788)
+    serve_cmd.add_argument("--open", action="store_true", help="open the browser once the server is ready")
+    serve_cmd.add_argument("--demo", action="store_true", help="seed a synthetic 400-row demo engagement if missing")
 
     # ---- Release 1.1: account taxonomy + fiscal calendar ----
     tax = sub.add_parser("import-account-taxonomy", help="load firm account-type/label taxonomy (separate from client COA)")
@@ -213,6 +216,20 @@ def main(argv=None):
     if args.cmd == "serve":
         if not 1 <= args.port <= 65535:
             p.error("port must be from 1 to 65535")
+        db_path = Path(args.db)
+        if args.demo and not db_path.is_file():
+            import subprocess
+            root = Path(__file__).resolve().parents[2]
+            example = root / "examples" / "demo-journal-entries.csv"
+            owner = "reviewer"
+            seq = [
+                [str(sys.executable), str(root / "run.py"), "init", "--db", str(db_path), "--client", "Demo Textiles Ltd", "--period", "2025-01-01:2026-03-31", "--owner", owner],
+                [str(sys.executable), str(root / "run.py"), "import-gl", "--db", str(db_path), "--file", str(example), "--actor", owner, "--expected-rows", "400", "--expected-debits", "3496407.62", "--expected-credits", "0"],
+                [str(sys.executable), str(root / "run.py"), "acknowledge-population", "--db", str(db_path), "--reviewer", owner, "--note", "demo: synthetic 400-row GL, control totals match"],
+                [str(sys.executable), str(root / "run.py"), "analyze", "--db", str(db_path), "--actor", owner],
+            ]
+            for cmd in seq:
+                subprocess.run(cmd, check=True, cwd=str(root))
         if not Path(args.db).is_file():
             print(f"note: engagement database not found at {args.db}; a new empty engagement will be created "
                   f"— run 'init' first if that is unexpected")
@@ -222,6 +239,9 @@ def main(argv=None):
         except ImportError as exc:
             p.exit(2, f"error: web dependencies are missing; install audit-analytics[web]\n")
         try:
+            import webbrowser, threading, time
+            if args.open:
+                threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{args.port}")).start()
             uvicorn.run(create_app(args.db), host="127.0.0.1", port=args.port)
         except OSError:
             p.exit(2, f"error: port {args.port} is busy; try: python3 run.py serve --db {args.db} --port 8790\n")

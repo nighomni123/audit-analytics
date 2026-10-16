@@ -687,6 +687,9 @@ def investigation_context(
 
     # --- Transaction + source lineage ---
     import_row = dict(store.conn.execute("SELECT * FROM imports WHERE id = ?", (imp["id"],)).fetchone())
+    account_row = store.conn.execute(
+        "SELECT account_name FROM coa WHERE account_code = ?", (entry["account_code"],)
+    ).fetchone()
     transaction_line = {
         "available": True,
         "ledger_identity": entry["id"],
@@ -694,9 +697,7 @@ def investigation_context(
         "posting_date": entry["posting_date"],
         "document_date": entry["document_date"],
         "account_code": entry["account_code"],
-        "account_name": store.conn.execute(
-            "SELECT account_name FROM coa WHERE account_code = ?", (entry["account_code"],)
-        ).fetchone()["account_name"] or "not_mapped",
+        "account_name": (account_row["account_name"] if account_row else None) or "not_mapped",
         "signed_amount": round(entry["signed_amount"], 2),
         "debit": round(entry["debit"], 2),
         "credit": round(entry["credit"], 2),

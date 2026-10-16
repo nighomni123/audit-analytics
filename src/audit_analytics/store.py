@@ -320,6 +320,14 @@ class Store:
         self.conn.execute("INSERT INTO users(username,role,active,created_at) VALUES(?,?,1,?) ON CONFLICT(username) DO UPDATE SET role=excluded.role,active=1", (username, role, time.time()))
         self.log(actor, "add_or_update_user", "user", username, {"role": role})
 
+    def set_user_active(self, username: str, active: bool, actor: str = "system"):
+        """Flip a user's active flag. The API blocks self-deactivation, which keeps
+        at least one active manager/partner reachable through every engagement."""
+        row = self.conn.execute("SELECT role,active FROM users WHERE username=?", (username,)).fetchone()
+        if not row: raise LookupError(f"unknown user: {username}")
+        self.conn.execute("UPDATE users SET active=? WHERE username=?", (1 if active else 0, username))
+        self.log(actor, "deactivate_user" if not active else "reactivate_user", "user", username, {"role": row["role"]})
+
     def require_role(self, username: str, allowed: set[str]):
         row = self.conn.execute("SELECT role,active FROM users WHERE username=?", (username,)).fetchone()
         if not row or not row["active"]: raise ValueError(f"unknown or inactive user: {username}")

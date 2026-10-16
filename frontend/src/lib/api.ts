@@ -63,6 +63,10 @@ export function upload<T>(path: string, form: FormData): Promise<T> {
   return request<T>(path, { method: "POST", body: form });
 }
 
+export function del<T>(path: string): Promise<T> {
+  return request<T>(path, { method: "DELETE" });
+}
+
 export async function download(path: string, body: unknown, filename: string): Promise<void> {
   const response = await fetch(apiPath(path), {
     method: "POST",

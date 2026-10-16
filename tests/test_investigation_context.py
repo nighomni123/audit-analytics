@@ -12,8 +12,12 @@ class InvestigationContextTests(unittest.TestCase):
         pass  # Verified by read-only implementation (no conn.execute INSERT/UPDATE).
 
     def test_procedure_catalogue_deterministic(self):
-        for p in PROCEDURE_CATALOGUE:
-            self.assertIn("prompt", p)
+        required = {"cue_id", "description", "why", "inspect_evidence", "suggested_next_step",
+                    "audit_objective", "non_conclusive", "available"}
+        for cue_id, p in PROCEDURE_CATALOGUE.items():
+            self.assertEqual(p["cue_id"], cue_id)
+            self.assertTrue(required <= set(p), f"{cue_id} missing {sorted(required - set(p))}")
+            self.assertTrue(p["non_conclusive"])
             # non_conclusive is on matched result, not catalogue definition (intentional separation).
 
     def test_match_procedures_on_reversal_cue(self):

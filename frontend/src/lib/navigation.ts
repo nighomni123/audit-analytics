@@ -2,6 +2,10 @@ export type Screen =
   | "home"
   | "engagement"
   | "population"
+  | "ledger"
+  | "coa"
+  | "cues"
+  | "team"
   | "methodology"
   | "analysis"
   | "dashboard"
@@ -21,6 +25,10 @@ const screens = new Set<Screen>([
   "home",
   "engagement",
   "population",
+  "ledger",
+  "coa",
+  "cues",
+  "team",
   "methodology",
   "analysis",
   "dashboard",
