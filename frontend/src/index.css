@@ -656,8 +656,6 @@ kbd { border: 1px solid var(--line-strong); border-bottom-width: 2px; border-rad
 .disposition-option > span:last-child { display: grid; gap: 2px; }
 .disposition-option strong { font-size: 11px; }
 .disposition-option small { color: var(--ink-muted); font-size: 10px; line-height: 1.35; }
-.legacy-disposition-control { display: flex; align-items: center; gap: 8px; color: var(--ink-muted); font-size: 10px; font-weight: 750; }
-.legacy-disposition-control .input { width: 155px; min-height: 32px; padding: 5px 8px; font-size: 11px; }
 .second-review-box { display: grid; gap: 12px; border: 1px solid #f0d9ad; border-radius: 7px; background: var(--amber-wash); padding: 12px; }
 .second-review-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .second-review-heading strong { color: #80500f; font-size: 11px; }

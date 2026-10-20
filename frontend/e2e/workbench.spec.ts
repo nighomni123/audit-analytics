@@ -52,7 +52,7 @@ test("complete persisted workbench workflow at desktop and mobile", async ({ pag
   await expect(page.getByRole("heading", { name: "Investigation & Review" })).toBeVisible();
   await expect(page.getByText(entryButtonText?.replace("Investigate ", "") ?? "", { exact: true }).first()).toBeVisible();
 
-  await page.getByLabel("Disposition").selectOption("follow_up");
+  await page.getByText("Follow up", { exact: true }).click();
   await page.getByLabel("Audit rationale / evidence requested").fill("Browser workflow persisted this follow-up note.");
   await page.getByRole("button", { name: "Save disposition" }).click();
   await expect(page.getByText(/Disposition appended/)).toBeVisible();
@@ -60,6 +60,10 @@ test("complete persisted workbench workflow at desktop and mobile", async ({ pag
   await page.reload();
   await expect(page.getByText("follow up", { exact: true }).first()).toBeVisible();
   await expect(page.locator(".review-timeline .timeline-list").getByText("Browser workflow persisted this follow-up note.")).toBeVisible();
+
+  await page.getByLabel("Assignee").selectOption("manager");
+  await page.getByRole("button", { name: "Save assignment" }).click();
+  await expect(page.getByText(/Assignment recorded/)).toBeVisible();
 
   await page.getByLabel("Reason").fill("Synthetic browser review set complete.");
   await page.getByRole("button", { name: "Lock review set" }).click();

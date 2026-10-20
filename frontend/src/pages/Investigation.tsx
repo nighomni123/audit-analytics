@@ -69,6 +69,7 @@ import {
   Loading,
   Message,
   Panel,
+  Select,
   SeverityBadge,
   StatusBadge,
   TechnicalDetails,
@@ -409,8 +410,39 @@ export default function Investigation({
               <ReviewForm detail={detail} users={reviewers} locked={status.review_set.locked} onSaved={reloadDetail} />
               <ReviewTimeline detail={detail} />
             </div>
-            <aside className="investigation-side-column">
+            <aside className="investigation-side">
               <SimilarTransactions query={query} setQuery={setQuery} results={similar} onSearch={search} />
+              <Panel className="assignment-panel">
+                <div className="eyebrow">ASSIGNMENT</div>
+                <h2>Route this cue</h2>
+                <p className="muted-copy">Managers assign a reviewer and due date. Each assignment is recorded in the audit trail.</p>
+                <Field label="Assignment manager" hint="Recorded as the manager making the assignment.">
+                  <Select value={manager} onChange={(event) => setManager(event.target.value)} disabled={status.review_set.locked}>
+                    {managers.map((user) => (
+                      <option key={user.username} value={user.username}>{user.username} · {titleCase(user.role)}</option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Assignee">
+                  <Select value={assignee} onChange={(event) => setAssignee(event.target.value)} disabled={status.review_set.locked}>
+                    <option value="">Choose reviewer</option>
+                    {reviewers.map((user) => (
+                      <option key={user.username} value={user.username}>{user.username} · {titleCase(user.role)}</option>
+                    ))}
+                    {assignee && !reviewers.some((user) => user.username === assignee) && <option value={assignee}>{assignee}</option>}
+                  </Select>
+                </Field>
+                <Field label="Due date">
+                  <TextInput type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} disabled={status.review_set.locked} />
+                </Field>
+                <Button
+                  size="sm"
+                  onClick={assign}
+                  disabled={status.review_set.locked || assignmentBusy || !manager || !assignee}
+                >
+                  {assignmentBusy ? "Saving assignment…" : "Save assignment"}
+                </Button>
+              </Panel>
               <Panel className="governance-panel">
                 <div className="eyebrow">REVIEW-SET CONTROL</div>
                 <h2>{status.review_set.locked ? "Review set locked" : "Governance milestone"}</h2>
