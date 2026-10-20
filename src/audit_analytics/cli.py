@@ -216,11 +216,13 @@ def main(argv=None):
     if args.cmd == "serve":
         if not 1 <= args.port <= 65535:
             p.error("port must be from 1 to 65535")
-        db_path = Path(args.db)
+        db_path = Path(args.db).expanduser().resolve()
         if args.demo and not db_path.is_file():
             import subprocess
             root = Path(__file__).resolve().parents[2]
             example = root / "examples" / "demo-journal-entries.csv"
+            if not example.is_file():
+                p.exit(2, "error: --demo requires examples/demo-journal-entries.csv from a source checkout\n")
             owner = "reviewer"
             seq = [
                 [str(sys.executable), str(root / "run.py"), "init", "--db", str(db_path), "--client", "Demo Textiles Ltd", "--period", "2025-01-01:2026-03-31", "--owner", owner],
@@ -230,8 +232,8 @@ def main(argv=None):
             ]
             for cmd in seq:
                 subprocess.run(cmd, check=True, cwd=str(root))
-        if not Path(args.db).is_file():
-            print(f"note: engagement database not found at {args.db}; a new empty engagement will be created "
+        if not db_path.is_file():
+            print(f"note: engagement database not found at {db_path}; a new empty engagement will be created "
                   f"— run 'init' first if that is unexpected")
         try:
             import uvicorn
@@ -239,12 +241,12 @@ def main(argv=None):
         except ImportError as exc:
             p.exit(2, f"error: web dependencies are missing; install audit-analytics[web]\n")
         try:
-            import webbrowser, threading, time
+            import threading, webbrowser
             if args.open:
                 threading.Timer(1.5, lambda: webbrowser.open(f"http://127.0.0.1:{args.port}")).start()
-            uvicorn.run(create_app(args.db), host="127.0.0.1", port=args.port)
+            uvicorn.run(create_app(str(db_path)), host="127.0.0.1", port=args.port)
         except OSError:
-            p.exit(2, f"error: port {args.port} is busy; try: python3 run.py serve --db {args.db} --port 8790\n")
+            p.exit(2, f"error: port {args.port} is busy; try: python3 run.py serve --db {db_path} --port 8790\n")
         return
     if args.cmd not in ("init", "preview-gl") and not Path(args.db).is_file():
         p.exit(2, f"error: engagement database not found: {args.db} "
